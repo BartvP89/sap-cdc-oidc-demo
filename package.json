@@ -1,0 +1,13 @@
+{
+  "name": "sap-cdc-oidc-demo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal Netlify website for testing SAP CDC OIDC login.",
+  "scripts": {
+    "dev": "netlify dev",
+    "build": "echo \"No build step required\""
+  },
+  "devDependencies": {
+    "netlify-cli": "^17.38.1"
+  }
+}

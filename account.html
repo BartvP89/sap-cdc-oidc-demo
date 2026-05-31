@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Account | SAP CDC OIDC Demo</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: Arial, Helvetica, sans-serif;
+        background: #f6f7f9;
+        color: #16202a;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+      }
+
+      main {
+        width: min(860px, calc(100% - 32px));
+        background: #ffffff;
+        border: 1px solid #d9dee5;
+        border-radius: 8px;
+        padding: 32px;
+        box-shadow: 0 16px 40px rgba(22, 32, 42, 0.08);
+      }
+
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 24px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: clamp(1.75rem, 5vw, 2.5rem);
+      }
+
+      a.button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 42px;
+        padding: 0 16px;
+        border-radius: 6px;
+        border: 1px solid #a33a3a;
+        background: #a33a3a;
+        color: #ffffff;
+        font-weight: 700;
+        text-decoration: none;
+      }
+
+      .status {
+        color: #506070;
+        line-height: 1.6;
+      }
+
+      dl {
+        display: grid;
+        grid-template-columns: minmax(120px, 180px) 1fr;
+        gap: 12px 20px;
+        margin: 0 0 24px;
+      }
+
+      dt {
+        color: #506070;
+        font-weight: 700;
+      }
+
+      dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+
+      pre {
+        overflow: auto;
+        background: #f0f3f6;
+        border: 1px solid #d9dee5;
+        border-radius: 6px;
+        padding: 16px;
+        line-height: 1.5;
+      }
+
+      @media (max-width: 640px) {
+        main {
+          padding: 24px;
+        }
+
+        dl {
+          grid-template-columns: 1fr;
+          gap: 6px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Account</h1>
+        <a class="button" href="/.netlify/functions/logout">Logout</a>
+      </header>
+      <section id="account" class="status">Loading account details...</section>
+    </main>
+
+    <script>
+      const account = document.getElementById('account');
+
+      function valueOrDash(value) {
+        return value === undefined || value === null || value === '' ? '-' : String(value);
+      }
+
+      function escapeHtml(value) {
+        return valueOrDash(value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#039;');
+      }
+
+      function renderProfile(profile) {
+        const details = [
+          ['Subject', profile.sub],
+          ['Name', profile.name],
+          ['Email', profile.email],
+          ['Email verified', profile.email_verified]
+        ];
+
+        account.className = '';
+        account.innerHTML = `
+          <dl>
+            ${details.map(([label, value]) => `
+              <dt>${label}</dt>
+              <dd>${escapeHtml(value)}</dd>
+            `).join('')}
+          </dl>
+          <h2>Raw profile</h2>
+          <pre>${escapeHtml(JSON.stringify(profile, null, 2))}</pre>
+        `;
+      }
+
+      fetch('/.netlify/functions/me', { credentials: 'same-origin' })
+        .then(async (response) => {
+          if (response.status === 401) {
+            window.location.href = '/';
+            return null;
+          }
+
+          if (!response.ok) {
+            const error = await response.json().catch(() => ({}));
+            throw new Error(error.error || 'Unable to load account details.');
+          }
+
+          return response.json();
+        })
+        .then((data) => {
+          if (data) renderProfile(data.user || {});
+        })
+        .catch((error) => {
+          account.className = 'status';
+          account.textContent = error.message;
+        });
+    </script>
+  </body>
+</html>
