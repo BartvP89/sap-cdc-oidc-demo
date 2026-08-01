@@ -9,5 +9,9 @@
   },
   "devDependencies": {
     "netlify-cli": "^17.38.1"
+  },
+  "dependencies": {
+    "cookie": "^2.0.1",
+    "jose": "^6.2.7"
   }
 }

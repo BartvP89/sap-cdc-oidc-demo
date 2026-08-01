@@ -1,4 +1,8 @@
 # Local Netlify folder
 .netlify
+.env
+.env.*
+!.env.example
 deno.lock
 netlify-dev*.log
+node_modules

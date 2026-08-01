@@ -1,8 +1,15 @@
 const crypto = require('crypto');
+const { parseCookie, stringifySetCookie } = require('cookie');
 
 const STATE_COOKIE = 'sap_cdc_oidc_state';
+const NONCE_COOKIE = 'sap_cdc_oidc_nonce';
 const PKCE_COOKIE = 'sap_cdc_oidc_pkce';
 const SESSION_COOKIE = 'sap_cdc_oidc_session';
+const EXPECTED_ID_TOKEN_ALG = 'RS256';
+const CLOCK_TOLERANCE_SECONDS = 60;
+const remoteJwksByUrl = new Map();
+
+let joseModulePromise;
 
 exports.handler = async (event) => {
   try {
@@ -15,9 +22,13 @@ exports.handler = async (event) => {
       throw new Error('Missing authorization code or state.');
     }
 
-    const cookies = parseCookies(event.headers.cookie || '');
-    if (!cookies[STATE_COOKIE] || cookies[STATE_COOKIE] !== params.state) {
+    const cookies = parseCookie(event.headers.cookie || '');
+    if (!cookies[STATE_COOKIE] || !safeEqual(cookies[STATE_COOKIE], params.state)) {
       throw new Error('Invalid OIDC state.');
+    }
+
+    if (!cookies[NONCE_COOKIE]) {
+      throw new Error('Missing OIDC nonce.');
     }
 
     if (!cookies[PKCE_COOKIE]) {
@@ -47,10 +58,14 @@ exports.handler = async (event) => {
       throw new Error(tokens.error_description || tokens.error || 'Token exchange failed.');
     }
 
+    if (!tokens.id_token) {
+      throw new Error('Token response did not include an ID token.');
+    }
+
+    const idTokenClaims = await validateIdToken(tokens.id_token, config, cookies[NONCE_COOKIE]);
     const user = await loadUser(config.userInfoEndpoint, tokens.access_token);
     const session = encryptSession({
-      user,
-      idToken: tokens.id_token,
+      user: Object.keys(user).length ? user : idTokenClaims,
       issuedAt: Date.now()
     });
 
@@ -63,8 +78,9 @@ exports.handler = async (event) => {
       multiValueHeaders: {
         'Set-Cookie': [
           clearCookie(STATE_COOKIE),
+          clearCookie(NONCE_COOKIE),
           clearCookie(PKCE_COOKIE),
-          cookie(SESSION_COOKIE, session, { maxAge: config.sessionMaxAge })
+          serializeCookie(SESSION_COOKIE, session, { maxAge: config.sessionMaxAge })
         ]
       },
       body: ''
@@ -94,40 +110,64 @@ async function loadUser(userInfoEndpoint, accessToken) {
 }
 
 async function getConfig() {
-  const issuer = env('SAP_CDC_OIDC_ISSUER', false);
-  const discovery = issuer ? await discover(issuer) : {};
-  const tokenEndpoint = env('SAP_CDC_OIDC_TOKEN_ENDPOINT', false) || discovery.token_endpoint;
-  const userInfoEndpoint = env('SAP_CDC_OIDC_USERINFO_ENDPOINT', false) || discovery.userinfo_endpoint;
-
-  if (!tokenEndpoint) {
-    throw new Error('Set SAP_CDC_OIDC_TOKEN_ENDPOINT or SAP_CDC_OIDC_ISSUER.');
-  }
-
   return {
-    tokenEndpoint,
-    userInfoEndpoint,
-    clientId: env('SAP_CDC_OIDC_CLIENT_ID'),
-    clientSecret: env('SAP_CDC_OIDC_CLIENT_SECRET'),
+    issuer: env('SAP_CDC_ISSUER'),
+    tokenEndpoint: env('SAP_CDC_TOKEN_URL'),
+    userInfoEndpoint: env('SAP_CDC_USERINFO_URL', false),
+    clientId: env('SAP_CDC_CLIENT_ID'),
+    clientSecret: env('SAP_CDC_CLIENT_SECRET'),
     sessionMaxAge: Number(env('SESSION_MAX_AGE_SECONDS', false) || 3600)
   };
 }
 
-async function discover(issuer) {
-  const response = await fetch(`${issuer.replace(/\/$/, '')}/.well-known/openid-configuration`);
-  if (!response.ok) {
-    throw new Error('Unable to load OIDC discovery document.');
+async function validateIdToken(idToken, config, expectedNonce) {
+  const { createRemoteJWKSet, jwtVerify } = await loadJose();
+  const jwks = getRemoteJwks(createRemoteJWKSet);
+  const { payload: claims } = await jwtVerify(idToken, jwks, {
+    algorithms: [EXPECTED_ID_TOKEN_ALG],
+    issuer: config.issuer,
+    audience: config.clientId,
+    clockTolerance: CLOCK_TOLERANCE_SECONDS,
+    requiredClaims: ['exp', 'iat', 'nonce']
+  });
+
+  const now = Math.floor(Date.now() / 1000);
+  const audience = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  if ((audience.length > 1 && claims.azp !== config.clientId) || (claims.azp && claims.azp !== config.clientId)) {
+    throw new Error('Invalid ID token authorized party.');
   }
-  return response.json();
+  if (!Number.isInteger(claims.iat) || claims.iat > now + CLOCK_TOLERANCE_SECONDS || claims.iat >= claims.exp) {
+    throw new Error('ID token has an invalid issued-at time.');
+  }
+  if (claims.nbf !== undefined && (!Number.isInteger(claims.nbf) || claims.nbf > now + CLOCK_TOLERANCE_SECONDS)) {
+    throw new Error('ID token is not yet valid.');
+  }
+  if (typeof claims.nonce !== 'string' || !safeEqual(claims.nonce, expectedNonce)) {
+    throw new Error('Invalid ID token nonce.');
+  }
+  return claims;
+}
+
+function loadJose() {
+  if (!joseModulePromise) {
+    joseModulePromise = import('jose');
+  }
+  return joseModulePromise;
+}
+
+function getRemoteJwks(createRemoteJWKSet) {
+  const jwksUrl = process.env.SAP_CDC_JWKS_URL;
+  if (!jwksUrl) {
+    throw new Error('Missing environment variable: SAP_CDC_JWKS_URL');
+  }
+  if (!remoteJwksByUrl.has(jwksUrl)) {
+    remoteJwksByUrl.set(jwksUrl, createRemoteJWKSet(new URL(jwksUrl)));
+  }
+  return remoteJwksByUrl.get(jwksUrl);
 }
 
 function getRedirectUri(event) {
-  if (process.env.SAP_CDC_OIDC_REDIRECT_URI) {
-    return process.env.SAP_CDC_OIDC_REDIRECT_URI;
-  }
-
-  const proto = event.headers['x-forwarded-proto'] || 'https';
-  const host = event.headers.host;
-  return `${proto}://${host}/.netlify/functions/callback`;
+  return env('SAP_CDC_REDIRECT_URI');
 }
 
 function encryptSession(payload) {
@@ -146,33 +186,24 @@ function sessionKey() {
   return crypto.createHash('sha256').update(env('SESSION_SECRET')).digest();
 }
 
-function parseCookies(header) {
-  return header.split(';').reduce((cookies, part) => {
-    const [name, ...valueParts] = part.trim().split('=');
-    if (!name) return cookies;
-    cookies[name] = decodeURIComponent(valueParts.join('=') || '');
-    return cookies;
-  }, {});
+function serializeCookie(name, value, options = {}) {
+  return stringifySetCookie({
+    name,
+    value,
+    path: '/',
+    httpOnly: true,
+    secure: useSecureCookies(),
+    sameSite: 'lax',
+    ...options
+  });
 }
 
-function cookie(name, value, options = {}) {
-  const parts = [
-    `${name}=${encodeURIComponent(value)}`,
-    'Path=/',
-    'HttpOnly',
-    'Secure',
-    'SameSite=Lax'
-  ];
-
-  if (options.maxAge !== undefined) {
-    parts.push(`Max-Age=${options.maxAge}`);
-  }
-
-  return parts.join('; ');
+function useSecureCookies() {
+  return env('BASE_URL').startsWith('https://');
 }
 
 function clearCookie(name) {
-  return cookie(name, '', { maxAge: 0 });
+  return serializeCookie(name, '', { maxAge: 0 });
 }
 
 function base64Url(input) {
@@ -181,6 +212,12 @@ function base64Url(input) {
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/g, '');
+}
+
+function safeEqual(left, right) {
+  const leftBuffer = Buffer.from(left);
+  const rightBuffer = Buffer.from(right);
+  return leftBuffer.length === rightBuffer.length && crypto.timingSafeEqual(leftBuffer, rightBuffer);
 }
 
 function env(name, required = true) {

@@ -1,12 +1,15 @@
 const crypto = require('crypto');
+const { stringifySetCookie } = require('cookie');
 
 const STATE_COOKIE = 'sap_cdc_oidc_state';
+const NONCE_COOKIE = 'sap_cdc_oidc_nonce';
 const PKCE_COOKIE = 'sap_cdc_oidc_pkce';
 
 exports.handler = async (event) => {
   try {
     const config = await getConfig();
     const state = randomUrlSafe(32);
+    const nonce = randomUrlSafe(32);
     const codeVerifier = randomUrlSafe(64);
     const codeChallenge = base64Url(crypto.createHash('sha256').update(codeVerifier).digest());
     const callbackUrl = getRedirectUri(event);
@@ -16,6 +19,7 @@ exports.handler = async (event) => {
       redirect_uri: callbackUrl,
       scope: config.scope,
       state,
+      nonce,
       code_challenge: codeChallenge,
       code_challenge_method: 'S256'
     });
@@ -33,8 +37,9 @@ exports.handler = async (event) => {
       },
       multiValueHeaders: {
         'Set-Cookie': [
-          cookie(STATE_COOKIE, state, { maxAge: 600 }),
-          cookie(PKCE_COOKIE, codeVerifier, { maxAge: 600 })
+          serializeCookie(STATE_COOKIE, state, { maxAge: 600 }),
+          serializeCookie(NONCE_COOKIE, nonce, { maxAge: 600 }),
+          serializeCookie(PKCE_COOKIE, codeVerifier, { maxAge: 600 })
         ]
       },
       body: ''
@@ -45,53 +50,31 @@ exports.handler = async (event) => {
 };
 
 async function getConfig() {
-  const issuer = env('SAP_CDC_OIDC_ISSUER', false);
-  const discovery = issuer ? await discover(issuer) : {};
-  const authorizationEndpoint = env('SAP_CDC_OIDC_AUTHORIZATION_ENDPOINT', false) || discovery.authorization_endpoint;
-
-  if (!authorizationEndpoint) {
-    throw new Error('Set SAP_CDC_OIDC_AUTHORIZATION_ENDPOINT or SAP_CDC_OIDC_ISSUER.');
-  }
-
   return {
-    authorizationEndpoint,
-    clientId: env('SAP_CDC_OIDC_CLIENT_ID'),
-    scope: env('SAP_CDC_OIDC_SCOPE', false) || 'openid profile email'
+    authorizationEndpoint: env('SAP_CDC_AUTHORIZE_URL'),
+    clientId: env('SAP_CDC_CLIENT_ID'),
+    scope: 'openid profile email'
   };
 }
 
-async function discover(issuer) {
-  const response = await fetch(`${issuer.replace(/\/$/, '')}/.well-known/openid-configuration`);
-  if (!response.ok) {
-    throw new Error('Unable to load OIDC discovery document.');
-  }
-  return response.json();
-}
-
 function getRedirectUri(event) {
-  if (process.env.SAP_CDC_OIDC_REDIRECT_URI) {
-    return process.env.SAP_CDC_OIDC_REDIRECT_URI;
-  }
-
-  const proto = event.headers['x-forwarded-proto'] || 'https';
-  const host = event.headers.host;
-  return `${proto}://${host}/.netlify/functions/callback`;
+  return env('SAP_CDC_REDIRECT_URI');
 }
 
-function cookie(name, value, options = {}) {
-  const parts = [
-    `${name}=${encodeURIComponent(value)}`,
-    'Path=/',
-    'HttpOnly',
-    'Secure',
-    'SameSite=Lax'
-  ];
+function serializeCookie(name, value, options = {}) {
+  return stringifySetCookie({
+    name,
+    value,
+    path: '/',
+    httpOnly: true,
+    secure: useSecureCookies(),
+    sameSite: 'lax',
+    ...options
+  });
+}
 
-  if (options.maxAge !== undefined) {
-    parts.push(`Max-Age=${options.maxAge}`);
-  }
-
-  return parts.join('; ');
+function useSecureCookies() {
+  return env('BASE_URL').startsWith('https://');
 }
 
 function randomUrlSafe(size) {

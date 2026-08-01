@@ -1,10 +1,11 @@
 const crypto = require('crypto');
+const { parseCookie } = require('cookie');
 
 const SESSION_COOKIE = 'sap_cdc_oidc_session';
 
 exports.handler = async (event) => {
   try {
-    const cookies = parseCookies(event.headers.cookie || '');
+    const cookies = parseCookie(event.headers.cookie || '');
     if (!cookies[SESSION_COOKIE]) {
       return json(401, { error: 'Not logged in.' });
     }
@@ -32,15 +33,6 @@ function decryptSession(value) {
 
 function sessionKey() {
   return crypto.createHash('sha256').update(env('SESSION_SECRET')).digest();
-}
-
-function parseCookies(header) {
-  return header.split(';').reduce((cookies, part) => {
-    const [name, ...valueParts] = part.trim().split('=');
-    if (!name) return cookies;
-    cookies[name] = decodeURIComponent(valueParts.join('=') || '');
-    return cookies;
-  }, {});
 }
 
 function fromBase64Url(value) {
