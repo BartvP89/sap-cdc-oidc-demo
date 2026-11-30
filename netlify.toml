@@ -2,6 +2,10 @@
   publish = "."
   functions = "netlify/functions"
 
+[build.environment]
+  BASE_URL = "https://oidcproject.netlify.app"
+  SAP_CDC_REDIRECT_URI = "https://oidcproject.netlify.app/.netlify/functions/callback"
+
 [functions]
   node_bundler = "esbuild"
 
